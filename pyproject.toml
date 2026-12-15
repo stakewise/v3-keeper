@@ -1,6 +1,6 @@
 [project]
 name = "v3-keeper"
-version = "1.5.2"
+version = "1.5.3"
 description = "StakeWise keeper service is used to collect and push oracle votes to blockchain."
 authors = [{ name = "StakeWise Labs", email = "info@stakewise.io" }]
 readme = "README.md"
