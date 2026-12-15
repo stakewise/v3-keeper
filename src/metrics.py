@@ -9,15 +9,15 @@ class Metrics:
     def __init__(self) -> None:
         self.app_version = Info('app_version', 'V3 Keeper version', labelnames=['network'])
         self.keeper_account = Info('keeper_account', 'V3 Keeper account', labelnames=['network'])
-        self.epoch = Gauge('epoch', 'Chain finalized head: Epoch', labelnames=['network'])
+        self.epoch = Gauge('epoch', 'Chain head: Epoch', labelnames=['network'])
         self.consensus_block = Gauge(
-            'consensus_block', 'Chain finalized head: Consensus Block', labelnames=['network']
+            'consensus_block', 'Chain head: Consensus Block', labelnames=['network']
         )
         self.execution_block = Gauge(
-            'execution_block', 'Chain finalized head: Execution Block', labelnames=['network']
+            'execution_block', 'Chain head: Execution Block', labelnames=['network']
         )
         self.execution_ts = Gauge(
-            'execution_ts', 'Chain finalized head: Execution Timestamp', labelnames=['network']
+            'execution_ts', 'Chain head: Slot Timestamp', labelnames=['network']
         )
         self.oracle_avg_rewards_per_second = Gauge(
             'oracle_avg_rewards_per_second',

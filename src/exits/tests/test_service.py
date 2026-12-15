@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from eth_typing import BlockNumber
 from eth_typing.bls import BLSSignature
+from prometheus_client import REGISTRY
 from pydantic import ValidationError
 from sw_utils import ChainHead, is_valid_exit_signature
 from sw_utils.tests.factories import faker, get_mocked_protocol_config
@@ -12,9 +13,9 @@ from sw_utils.typings import ProtocolConfig
 from web3 import Web3
 from web3.types import Timestamp
 
-from src.common.clients import consensus_client
+from src.common.clients import consensus_client, execution_client
 from src.common.tests.factories import create_oracle
-from src.config.settings import NETWORK_CONFIG
+from src.config.settings import NETWORK, NETWORK_CONFIG
 from src.exits.crypto import reconstruct_shared_bls_signature
 from src.exits.service import (
     _fetch_exit_shares_from_endpoint,
@@ -31,7 +32,7 @@ from src.exits.tests.factories import (
 from src.exits.typings import ValidatorExitShare
 
 CHAIN_HEAD = ChainHead(
-    epoch=1, slot=32, block_number=BlockNumber(100), execution_ts=Timestamp(1700000000)
+    epoch=1, slot=32, block_number=BlockNumber(100), consensus_ts=Timestamp(1700000000)
 )
 
 
@@ -289,6 +290,44 @@ class TestProcessExits:
 
         submit_mock.assert_not_called()
         assert 'Missing consensus validator pubkey' in caplog.text
+
+    async def test_glamsterdam_head_resolved_by_sw_utils(self):
+        slot = 20 * NETWORK_CONFIG.SLOTS_PER_EPOCH + 5
+        block_number = 1234
+        parent_block_hash = Web3.to_hex(random.randbytes(32))
+        protocol_config = get_mocked_protocol_config(
+            oracles_count=5, exit_signature_recover_threshold=4
+        )
+        beacon_block = {
+            'data': {
+                'message': {
+                    'slot': str(slot),
+                    'body': {
+                        'signed_execution_payload_bid': {
+                            'message': {'parent_block_hash': parent_block_hash}
+                        }
+                    },
+                }
+            }
+        }
+
+        with patch.object(consensus_client, 'get_block', return_value=beacon_block), patch.object(
+            execution_client.eth, 'get_block', return_value={'number': block_number}
+        ) as get_execution_block_mock, patch(
+            'src.exits.service._fetch_validator_exits', return_value={120: []}
+        ), patch.object(
+            consensus_client, 'get_validators_by_ids', return_value={'data': []}
+        ) as get_validators_mock:
+            await process_exits(protocol_config)
+
+        get_execution_block_mock.assert_awaited_once_with(parent_block_hash)
+        assert get_validators_mock.call_args.kwargs['state_id'] == str(slot)
+        labels = {'network': NETWORK}
+        assert REGISTRY.get_sample_value('consensus_block', labels) == slot
+        assert REGISTRY.get_sample_value('execution_block', labels) == block_number
+        assert REGISTRY.get_sample_value('execution_ts', labels) == (
+            NETWORK_CONFIG.GENESIS_TIMESTAMP + slot * NETWORK_CONFIG.SECONDS_PER_SLOT
+        )
 
     async def test_tolerates_malformed_oracle_response(self, caplog):
         validator_index = 107
