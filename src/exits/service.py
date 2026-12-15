@@ -14,7 +14,7 @@ from sw_utils.typings import Oracle, ProtocolConfig
 from web3 import Web3
 from web3.types import HexStr
 
-from src.common.clients import consensus_client
+from src.common.clients import consensus_client, execution_client
 from src.common.utils import aiohttp_fetch
 from src.config.settings import NETWORK, NETWORK_CONFIG, VALIDATORS_FETCH_CHUNK_SIZE
 from src.exits.crypto import reconstruct_shared_bls_signature
@@ -42,13 +42,15 @@ oracle_exits_adapter = TypeAdapter(list[OracleValidatorExit])
 
 async def process_exits(protocol_config: ProtocolConfig) -> None:
     chain_head = await get_chain_latest_head(
-        consensus_client=consensus_client, slots_per_epoch=NETWORK_CONFIG.SLOTS_PER_EPOCH
+        consensus_client=consensus_client,
+        execution_client=execution_client,
+        network_config=NETWORK_CONFIG,
     )
 
     metrics.epoch.labels(network=NETWORK).set(chain_head.epoch)
     metrics.consensus_block.labels(network=NETWORK).set(chain_head.slot)
     metrics.execution_block.labels(network=NETWORK).set(chain_head.block_number)
-    metrics.execution_ts.labels(network=NETWORK).set(chain_head.execution_ts)
+    metrics.execution_ts.labels(network=NETWORK).set(chain_head.consensus_ts)
 
     validator_exits = await _fetch_validator_exits(protocol_config.oracles)
     validator_indexes = [str(x) for x in validator_exits.keys()]
