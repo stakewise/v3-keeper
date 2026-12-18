@@ -15,11 +15,9 @@ from src.config.settings import (
     NETWORK,
     NETWORK_CONFIG,
     SENTRY_DSN,
-    SKIP_DISTRIBUTOR_REWARDS,
     SKIP_FORCE_EXITS,
     SKIP_UPDATE_LTV,
 )
-from src.distributor.service import process_distributor_rewards
 from src.exits.service import process_exits
 from src.force_exit.service import process_force_exits
 from src.ltv.service import process_vault_max_ltv_user
@@ -70,14 +68,6 @@ async def start_keeper() -> None:
                         protocol_config=protocol_config,
                     ),
                 ]
-
-                # distributor
-                if not SKIP_DISTRIBUTOR_REWARDS:
-                    tasks.append(
-                        process_distributor_rewards(
-                            protocol_config=protocol_config,
-                        )
-                    )
 
                 # force position exits
                 if NETWORK in FORCE_EXITS_SUPPORTED_NETWORKS and not SKIP_FORCE_EXITS:

@@ -19,8 +19,6 @@ CONSENSUS_ENDPOINTS: list[str] = config('CONSENSUS_ENDPOINTS', cast=Csv())
 # keeper
 PRIVATE_KEY: str = config('PRIVATE_KEY')
 
-SKIP_DISTRIBUTOR_REWARDS: bool = config('SKIP_DISTRIBUTOR_REWARDS', default=False, cast=bool)
-
 # Force exit
 SKIP_FORCE_EXITS: bool = config('SKIP_FORCE_EXITS', default=False, cast=bool)
 FORCE_EXITS_SUPPORTED_NETWORKS = [MAINNET, HOODI]
@@ -79,8 +77,6 @@ EVENTS_RANGE_SEC: int = config('EVENTS_RANGE_SEC', default=43200, cast=int)
 
 # number of concurrent tasks for processing events
 EVENTS_CONCURRENCY: int = config('EVENTS_CONCURRENCY', default=10, cast=int)
-
-ORACLE_TIMEOUT: int = config('ORACLE_TIMEOUT', default=60, cast=int)
 
 # gas settings
 MAX_FEE_PER_GAS_GWEI: int = config('MAX_FEE_PER_GAS_GWEI', default=100, cast=int)
