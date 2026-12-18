@@ -15,7 +15,6 @@ from src.common.clients import execution_client
 from src.common.transaction import tx_manager
 from src.common.typings import HarvestParams
 from src.config.settings import EVENTS_CONCURRENCY, EVENTS_RANGE_SEC, NETWORK_CONFIG
-from src.distributor.typings import DistributorRewardVoteBody
 from src.rewards.typings import RewardVoteBody
 
 logger = logging.getLogger(__name__)
@@ -129,34 +128,6 @@ class MulticallContract(ContractWrapper):
         return await self.contract.functions.aggregate(data).call(block_identifier=block_number)
 
 
-class MerkleDistributorContract(ContractWrapper):
-    abi_path = 'abi/IMerkleDistributor.json'
-
-    async def rewards_root(self) -> HexStr:
-        rewards_root = await self.contract.functions.rewardsRoot().call()
-        return Web3.to_hex(rewards_root)
-
-    async def nonce(self) -> int:
-        return await self.contract.functions.nonce().call()
-
-    async def rewards_min_oracles(self) -> int:
-        return await self.contract.functions.rewardsMinOracles().call()
-
-    async def get_next_rewards_root_update_timestamp(self) -> int:
-        return await self.contract.functions.getNextRewardsRootUpdateTimestamp().call()
-
-    async def set_rewards_root(
-        self, vote: DistributorRewardVoteBody, signatures: list[HexStr]
-    ) -> TxReceipt | None:
-        tx_function = self.contract.functions.setRewardsRoot(
-            vote.root,
-            vote.ipfs_hash,
-            b''.join(Web3.to_bytes(hexstr=signature) for signature in signatures),
-        )
-
-        return await tx_manager.transact(tx_function)
-
-
 class LeverageStrategyContract(ContractWrapper):
     abi_path = 'abi/ILeverageStrategy.json'
 
@@ -236,9 +207,6 @@ class VaultUserLTVTrackerContract(ContractWrapper):
         return await tx_manager.transact(tx_function)
 
 
-merkle_distributor_contract = MerkleDistributorContract(
-    NETWORK_CONFIG.MERKLE_DISTRIBUTOR_CONTRACT_ADDRESS
-)
 keeper_contract = KeeperContract(NETWORK_CONFIG.KEEPER_CONTRACT_ADDRESS)
 
 
