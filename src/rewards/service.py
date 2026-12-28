@@ -8,6 +8,7 @@ import aiohttp
 from aiohttp import ClientSession
 from sw_utils import Oracle, ProtocolConfig
 from web3 import Web3
+from web3.exceptions import ContractLogicError
 from web3.types import Timestamp
 
 from src.common.app_state import Singleton
@@ -29,7 +30,7 @@ class RewardsCache(metaclass=Singleton):
     On some networks, oracles fail to synchronize within a specific epoch.
     Storing votes in the cache makes it easier to catch up with synchronization.
     Votes are kept only for the current rewards nonce (see `set_nonce`)
-    and the cache is cleared after every submission attempt.
+    and the cache is cleared after a successful update or a contract revert.
     """
 
     def __init__(self) -> None:
@@ -111,13 +112,16 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
             signatures_count += 1
 
     try:
-        await _submit_vote(
+        submitted = await _submit_vote(
             winner,
             signatures=signatures,
         )
-    finally:
-        # votes are single-use: drop them whether the submission succeeded or failed,
-        # fresh votes are fetched on the next call
+    except ContractLogicError:
+        # the contract rejected these votes, retrying them would revert again
+        rewards_cache.clear()
+        raise
+
+    if submitted:
         rewards_cache.clear()
 
 
@@ -238,12 +242,13 @@ async def _fetch_vote_from_endpoint(
 async def _submit_vote(
     vote: RewardVoteBody,
     signatures: bytes,
-) -> None:
+) -> bool:
     tx_receipt = await keeper_contract.update_rewards(vote, signatures)
 
     if tx_receipt is None:
         logger.error('Rewards transaction failed')
-        return
+        return False
 
     tx_hash = Web3.to_hex(tx_receipt['transactionHash'])
     logger.info('Rewards have been successfully updated. Tx hash: %s', tx_hash)
+    return True

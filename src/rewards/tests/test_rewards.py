@@ -10,6 +10,7 @@ from eth_typing import HexStr
 from sw_utils.tests.factories import faker, get_mocked_protocol_config
 from sw_utils.typings import Oracle
 from web3 import Web3
+from web3.exceptions import ContractCustomError, ContractPanicError, Web3RPCError
 from web3.types import Timestamp
 
 from src.common.tests.factories import create_oracle
@@ -181,15 +182,42 @@ class TestProcessRewardsCache:
 
         submit_mock.assert_called_once_with(votes[0].body, signatures=_join_signatures(votes))
 
-    async def test_failed_submission_clears_cache(self, rewards_cache):
+    @pytest.mark.parametrize('error', [Web3RPCError('header not found'), RuntimeError()])
+    async def test_transient_error_keeps_cache(self, rewards_cache, error):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
 
-        with pytest.raises(RuntimeError):
-            await _run_process_rewards(oracles, nonce, votes, submit_error=RuntimeError())
+        with pytest.raises(type(error)):
+            await _run_process_rewards(oracles, nonce, votes, submit_error=error)
+
+        assert rewards_cache.rewards() == [votes]
+
+    @pytest.mark.parametrize(
+        'error',
+        [
+            ContractCustomError('0x9589a27d', data='0x9589a27d'),
+            ContractPanicError('Panic error 0x11'),
+        ],
+    )
+    async def test_contract_revert_clears_cache(self, rewards_cache, error):
+        nonce = random.randint(100, 1000)
+        oracles = [create_oracle() for _ in range(3)]
+        votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
+
+        with pytest.raises(type(error)):
+            await _run_process_rewards(oracles, nonce, votes, submit_error=error)
 
         assert not rewards_cache.rewards()
+
+    async def test_unconfirmed_submission_keeps_cache(self, rewards_cache):
+        nonce = random.randint(100, 1000)
+        oracles = [create_oracle() for _ in range(3)]
+        votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
+
+        await _run_process_rewards(oracles, nonce, votes, submit_result=False)
+
+        assert rewards_cache.rewards() == [votes]
 
     async def test_same_nonce_accumulates_votes(self, rewards_cache):
         nonce = random.randint(100, 1000)
@@ -303,11 +331,14 @@ async def _run_process_rewards(
     nonce: int,
     votes: list[RewardVote],
     submit_error: Exception | None = None,
+    submit_result: bool = True,
 ) -> mock.AsyncMock:
     with patch.object(keeper_contract, 'can_update_rewards', return_value=True), patch.object(
         keeper_contract, 'get_rewards_nonce', return_value=nonce
     ), patch('src.rewards.service._fetch_reward_votes', return_value=votes), patch(
-        'src.rewards.service._submit_vote', side_effect=submit_error
+        'src.rewards.service._submit_vote',
+        side_effect=submit_error,
+        return_value=submit_result,
     ) as submit_mock:
         await process_rewards(get_mocked_protocol_config(oracles=oracles, rewards_threshold=3))
 
