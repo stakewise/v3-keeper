@@ -28,8 +28,10 @@ class RewardsCache:
     Keeps oracle votes between the runs for a single rewards nonce.
 
     Purpose:
-        On some networks, oracles fail to synchronize within a specific epoch.
-        Storing votes makes it easier to catch up with synchronization.
+        An oracle returns only its latest vote, and oracles may vote for the same
+        update timestamp at different times. A single run may therefore not see enough
+        votes for any timestamp. The cache collects votes over several runs,
+        so that votes for the same timestamp can add up to the threshold.
 
     Lifecycle:
         - Get the current cache with `get_or_create`, do not call the constructor directly.
