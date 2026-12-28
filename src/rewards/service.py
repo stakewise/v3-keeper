@@ -8,6 +8,7 @@ import aiohttp
 from aiohttp import ClientSession
 from sw_utils import Oracle, ProtocolConfig
 from web3 import Web3
+from web3.exceptions import ContractLogicError
 from web3.types import Timestamp
 
 from src.common.app_state import Singleton
@@ -28,11 +29,20 @@ class RewardsCache(metaclass=Singleton):
     Cache solves the problem of oracle synchronization.
     On some networks, oracles fail to synchronize within a specific epoch.
     Storing votes in the cache makes it easier to catch up with synchronization.
+    Votes are kept only for the current rewards nonce (see `set_nonce`)
+    and the cache is cleared after a successful update or a contract revert.
     """
 
     def __init__(self) -> None:
         self.data: dict[Timestamp, list[RewardVote]] = {}
         self.cache_size = DEFAULT_CACHE_SIZE
+        self.nonce: int | None = None
+
+    def set_nonce(self, nonce: int) -> None:
+        """A vote is signed for a single nonce, so switching to another one drops the cache."""
+        if nonce != self.nonce:
+            self.clear()
+            self.nonce = nonce
 
     def update(self, votes: list[RewardVote]) -> None:
         for vote in votes:
@@ -72,6 +82,7 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
         return
 
     rewards_cache = RewardsCache()
+    rewards_cache.set_nonce(current_nonce)
     rewards_cache.update(votes)
 
     timestamp_votes, winner = _find_earliest_winner(
@@ -100,11 +111,18 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
             signatures += vote.signature
             signatures_count += 1
 
-    await _submit_vote(
-        winner,
-        signatures=signatures,
-    )
-    rewards_cache.clear()
+    try:
+        submitted = await _submit_vote(
+            winner,
+            signatures=signatures,
+        )
+    except ContractLogicError:
+        # the contract rejected these votes, retrying them would revert again
+        rewards_cache.clear()
+        raise
+
+    if submitted:
+        rewards_cache.clear()
 
 
 def _find_earliest_winner(
@@ -224,12 +242,13 @@ async def _fetch_vote_from_endpoint(
 async def _submit_vote(
     vote: RewardVoteBody,
     signatures: bytes,
-) -> None:
+) -> bool:
     tx_receipt = await keeper_contract.update_rewards(vote, signatures)
 
     if tx_receipt is None:
         logger.error('Rewards transaction failed')
-        return
+        return False
 
     tx_hash = Web3.to_hex(tx_receipt['transactionHash'])
     logger.info('Rewards have been successfully updated. Tx hash: %s', tx_hash)
+    return True
