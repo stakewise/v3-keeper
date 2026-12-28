@@ -28,11 +28,20 @@ class RewardsCache(metaclass=Singleton):
     Cache solves the problem of oracle synchronization.
     On some networks, oracles fail to synchronize within a specific epoch.
     Storing votes in the cache makes it easier to catch up with synchronization.
+    Votes are kept only for the current rewards nonce (see `set_nonce`)
+    and the cache is cleared after every submission attempt.
     """
 
     def __init__(self) -> None:
         self.data: dict[Timestamp, list[RewardVote]] = {}
         self.cache_size = DEFAULT_CACHE_SIZE
+        self.nonce: int | None = None
+
+    def set_nonce(self, nonce: int) -> None:
+        """A vote is signed for a single nonce, so switching to another one drops the cache."""
+        if nonce != self.nonce:
+            self.clear()
+            self.nonce = nonce
 
     def update(self, votes: list[RewardVote]) -> None:
         for vote in votes:
@@ -72,6 +81,7 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
         return
 
     rewards_cache = RewardsCache()
+    rewards_cache.set_nonce(current_nonce)
     rewards_cache.update(votes)
 
     timestamp_votes, winner = _find_earliest_winner(
@@ -100,11 +110,15 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
             signatures += vote.signature
             signatures_count += 1
 
-    await _submit_vote(
-        winner,
-        signatures=signatures,
-    )
-    rewards_cache.clear()
+    try:
+        await _submit_vote(
+            winner,
+            signatures=signatures,
+        )
+    finally:
+        # votes are single-use: drop them whether the submission succeeded or failed,
+        # fresh votes are fetched on the next call
+        rewards_cache.clear()
 
 
 def _find_earliest_winner(

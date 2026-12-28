@@ -1,6 +1,7 @@
 import random
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import Iterator
 from unittest import mock
 from unittest.mock import patch
 
@@ -23,14 +24,19 @@ from src.rewards.tests.factories import create_vote
 from src.rewards.typings import RewardVote, RewardVoteBody
 
 
+@pytest.fixture(autouse=True, name='rewards_cache')
+def fixture_rewards_cache() -> Iterator[RewardsCache]:
+    cache = RewardsCache()
+    with patch.object(cache, 'data', {}), patch.object(cache, 'nonce', None):
+        yield cache
+
+
 async def test_early():
     with patch('src.rewards.service.aiohttp_fetch', return_value=[]), patch.object(
         keeper_contract,
         'can_update_rewards',
         return_value=False,
-    ), patch('src.rewards.service._submit_vote') as submit_mock, patch.object(
-        RewardsCache(), 'data', {}
-    ):
+    ), patch('src.rewards.service._submit_vote') as submit_mock:
         await process_rewards(get_mocked_protocol_config(oracles_count=5))
         submit_mock.assert_not_called()
 
@@ -73,9 +79,7 @@ async def test_basic():
         return_value=votes,
     ), patch(
         'src.rewards.service._submit_vote',
-    ) as submit_mock, patch.object(
-        RewardsCache(), 'data', {}
-    ):
+    ) as submit_mock:
         await process_rewards(
             get_mocked_protocol_config(oracles=oracles, rewards_threshold=3),
         )
@@ -163,6 +167,58 @@ class TestFetchVoteFromOracle:
         assert fetched_vote == vote_2
 
 
+class TestProcessRewardsCache:
+    async def test_new_nonce_ignores_cached_votes(self, rewards_cache):
+        nonce = random.randint(100, 1000)
+        oracles = [create_oracle() for _ in range(3)]
+        stale_timestamp = Timestamp(random.randint(1600000000, 1700000000))
+        timestamp = Timestamp(stale_timestamp + 100)
+        rewards_cache.set_nonce(nonce - 1)
+        rewards_cache.update(_create_votes(oracles, nonce - 1, stale_timestamp))
+        votes = _create_votes(oracles, nonce, timestamp)
+
+        submit_mock = await _run_process_rewards(oracles, nonce, votes)
+
+        submit_mock.assert_called_once_with(votes[0].body, signatures=_join_signatures(votes))
+
+    async def test_failed_submission_clears_cache(self, rewards_cache):
+        nonce = random.randint(100, 1000)
+        oracles = [create_oracle() for _ in range(3)]
+        votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
+
+        with pytest.raises(RuntimeError):
+            await _run_process_rewards(oracles, nonce, votes, submit_error=RuntimeError())
+
+        assert not rewards_cache.rewards()
+
+    async def test_same_nonce_accumulates_votes(self, rewards_cache):
+        nonce = random.randint(100, 1000)
+        oracles = [create_oracle() for _ in range(3)]
+        votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
+
+        submit_mock = await _run_process_rewards(oracles, nonce, votes[:2])
+        submit_mock.assert_not_called()
+
+        submit_mock = await _run_process_rewards(oracles, nonce, votes[2:])
+        submit_mock.assert_called_once_with(votes[0].body, signatures=_join_signatures(votes))
+        assert not rewards_cache.rewards()
+
+    def test_set_nonce(self, rewards_cache):
+        nonce = random.randint(100, 1000)
+        vote = create_vote(nonce=nonce)
+
+        rewards_cache.set_nonce(nonce)
+        assert rewards_cache.nonce == nonce
+
+        rewards_cache.update([vote])
+        rewards_cache.set_nonce(nonce)
+        assert rewards_cache.rewards() == [[vote]]
+
+        rewards_cache.set_nonce(nonce + 1)
+        assert rewards_cache.nonce == nonce + 1
+        assert not rewards_cache.rewards()
+
+
 class TestRewardsCache:
     """
     Ordered, stateful test: each method builds on the cache state left by the
@@ -170,6 +226,10 @@ class TestRewardsCache:
     up a clean, size-limited cache once and restores it when the class finishes,
     so individual methods don't repeat the patching.
     """
+
+    @pytest.fixture(name='rewards_cache')
+    def fixture_keep_rewards_cache(self) -> None:
+        """Disables the module-level reset: state must survive between the ordered methods."""
 
     @pytest.fixture(autouse=True, scope='class')
     def ctx(self):
@@ -222,3 +282,33 @@ class TestRewardsCache:
     async def test_clear(self, ctx):
         ctx.cache.clear()
         assert not ctx.cache.rewards()
+
+
+def _create_votes(
+    oracles: list[Oracle], nonce: int, update_timestamp: Timestamp
+) -> list[RewardVote]:
+    return [
+        create_vote(oracle=oracle, nonce=nonce, update_timestamp=update_timestamp)
+        for oracle in oracles
+    ]
+
+
+def _join_signatures(votes: list[RewardVote]) -> bytes:
+    sorted_votes = sorted(votes, key=lambda x: Web3.to_int(hexstr=x.oracle_address))
+    return b''.join(vote.signature for vote in sorted_votes)
+
+
+async def _run_process_rewards(
+    oracles: list[Oracle],
+    nonce: int,
+    votes: list[RewardVote],
+    submit_error: Exception | None = None,
+) -> mock.AsyncMock:
+    with patch.object(keeper_contract, 'can_update_rewards', return_value=True), patch.object(
+        keeper_contract, 'get_rewards_nonce', return_value=nonce
+    ), patch('src.rewards.service._fetch_reward_votes', return_value=votes), patch(
+        'src.rewards.service._submit_vote', side_effect=submit_error
+    ) as submit_mock:
+        await process_rewards(get_mocked_protocol_config(oracles=oracles, rewards_threshold=3))
+
+    return submit_mock
