@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections import Counter
-from typing import Iterable
+from typing import ClassVar, Iterable
 from urllib.parse import urljoin
 
 import aiohttp
@@ -11,7 +11,6 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 from web3.types import Timestamp
 
-from src.common.app_state import Singleton
 from src.common.contracts import keeper_contract
 from src.common.utils import aiohttp_fetch
 from src.config.settings import NETWORK
@@ -24,25 +23,33 @@ REWARD_VOTE_URL_PATH = '/'
 DEFAULT_CACHE_SIZE = 100
 
 
-class RewardsCache(metaclass=Singleton):
+class RewardsCache:
     """
-    Cache solves the problem of oracle synchronization.
-    On some networks, oracles fail to synchronize within a specific epoch.
-    Storing votes in the cache makes it easier to catch up with synchronization.
-    Votes are kept only for the current rewards nonce (see `set_nonce`)
-    and the cache is cleared after a successful update or a contract revert.
+    Keeps oracle votes between the runs for a single rewards nonce.
+
+    Purpose:
+        On some networks, oracles fail to synchronize within a specific epoch.
+        Storing votes makes it easier to catch up with synchronization.
+
+    Lifecycle:
+        - Get the current cache with `get_or_create`, do not call the constructor directly.
+        - A vote is signed for a single nonce, so a new nonce gets a new cache.
+        - The cache is cleared after a successful update or a contract revert.
     """
 
-    def __init__(self) -> None:
+    _current: ClassVar['RewardsCache | None'] = None
+
+    def __init__(self, nonce: int) -> None:
+        self.nonce = nonce
         self.data: dict[Timestamp, list[RewardVote]] = {}
         self.cache_size = DEFAULT_CACHE_SIZE
-        self.nonce: int | None = None
 
-    def set_nonce(self, nonce: int) -> None:
-        """A vote is signed for a single nonce, so switching to another one drops the cache."""
-        if nonce != self.nonce:
-            self.clear()
-            self.nonce = nonce
+    @classmethod
+    def get_or_create(cls, nonce: int) -> 'RewardsCache':
+        """Return the current cache, or replace it with a new one if it has another nonce."""
+        if cls._current is None or cls._current.nonce != nonce:
+            cls._current = cls(nonce)
+        return cls._current
 
     def update(self, votes: list[RewardVote]) -> None:
         for vote in votes:
@@ -81,8 +88,7 @@ async def process_rewards(protocol_config: ProtocolConfig) -> None:
         logger.info('No votes with nonce %d', current_nonce)
         return
 
-    rewards_cache = RewardsCache()
-    rewards_cache.set_nonce(current_nonce)
+    rewards_cache = RewardsCache.get_or_create(current_nonce)
     rewards_cache.update(votes)
 
     timestamp_votes, winner = _find_earliest_winner(

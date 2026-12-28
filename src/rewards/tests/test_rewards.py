@@ -25,11 +25,10 @@ from src.rewards.tests.factories import create_vote
 from src.rewards.typings import RewardVote, RewardVoteBody
 
 
-@pytest.fixture(autouse=True, name='rewards_cache')
-def fixture_rewards_cache() -> Iterator[RewardsCache]:
-    cache = RewardsCache()
-    with patch.object(cache, 'data', {}), patch.object(cache, 'nonce', None):
-        yield cache
+@pytest.fixture(autouse=True)
+def reset_rewards_cache() -> Iterator[None]:
+    with patch.object(RewardsCache, '_current', None):
+        yield
 
 
 async def test_early():
@@ -169,13 +168,13 @@ class TestFetchVoteFromOracle:
 
 
 class TestProcessRewardsCache:
-    async def test_new_nonce_ignores_cached_votes(self, rewards_cache):
+    async def test_new_nonce_ignores_cached_votes(self):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         stale_timestamp = Timestamp(random.randint(1600000000, 1700000000))
         timestamp = Timestamp(stale_timestamp + 100)
-        rewards_cache.set_nonce(nonce - 1)
-        rewards_cache.update(_create_votes(oracles, nonce - 1, stale_timestamp))
+        stale_votes = _create_votes(oracles, nonce - 1, stale_timestamp)
+        RewardsCache.get_or_create(nonce - 1).update(stale_votes)
         votes = _create_votes(oracles, nonce, timestamp)
 
         submit_mock = await _run_process_rewards(oracles, nonce, votes)
@@ -183,7 +182,7 @@ class TestProcessRewardsCache:
         submit_mock.assert_called_once_with(votes[0].body, signatures=_join_signatures(votes))
 
     @pytest.mark.parametrize('error', [Web3RPCError('header not found'), RuntimeError()])
-    async def test_transient_error_keeps_cache(self, rewards_cache, error):
+    async def test_transient_error_keeps_cache(self, error):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
@@ -191,7 +190,7 @@ class TestProcessRewardsCache:
         with pytest.raises(type(error)):
             await _run_process_rewards(oracles, nonce, votes, submit_error=error)
 
-        assert rewards_cache.rewards() == [votes]
+        assert RewardsCache.get_or_create(nonce).rewards() == [votes]
 
     @pytest.mark.parametrize(
         'error',
@@ -200,7 +199,7 @@ class TestProcessRewardsCache:
             ContractPanicError('Panic error 0x11'),
         ],
     )
-    async def test_contract_revert_clears_cache(self, rewards_cache, error):
+    async def test_contract_revert_clears_cache(self, error):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
@@ -208,18 +207,18 @@ class TestProcessRewardsCache:
         with pytest.raises(type(error)):
             await _run_process_rewards(oracles, nonce, votes, submit_error=error)
 
-        assert not rewards_cache.rewards()
+        assert not RewardsCache.get_or_create(nonce).rewards()
 
-    async def test_unconfirmed_submission_keeps_cache(self, rewards_cache):
+    async def test_unconfirmed_submission_keeps_cache(self):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
 
         await _run_process_rewards(oracles, nonce, votes, submit_result=False)
 
-        assert rewards_cache.rewards() == [votes]
+        assert RewardsCache.get_or_create(nonce).rewards() == [votes]
 
-    async def test_same_nonce_accumulates_votes(self, rewards_cache):
+    async def test_same_nonce_accumulates_votes(self):
         nonce = random.randint(100, 1000)
         oracles = [create_oracle() for _ in range(3)]
         votes = _create_votes(oracles, nonce, Timestamp(random.randint(1600000000, 1700000000)))
@@ -229,39 +228,37 @@ class TestProcessRewardsCache:
 
         submit_mock = await _run_process_rewards(oracles, nonce, votes[2:])
         submit_mock.assert_called_once_with(votes[0].body, signatures=_join_signatures(votes))
-        assert not rewards_cache.rewards()
+        assert not RewardsCache.get_or_create(nonce).rewards()
 
-    def test_set_nonce(self, rewards_cache):
+    def test_get_or_create(self):
         nonce = random.randint(100, 1000)
         vote = create_vote(nonce=nonce)
 
-        rewards_cache.set_nonce(nonce)
-        assert rewards_cache.nonce == nonce
+        cache = RewardsCache.get_or_create(nonce)
+        assert cache.nonce == nonce
+        assert not cache.rewards()
 
-        rewards_cache.update([vote])
-        rewards_cache.set_nonce(nonce)
-        assert rewards_cache.rewards() == [[vote]]
+        cache.update([vote])
+        assert RewardsCache.get_or_create(nonce) is cache
+        assert cache.rewards() == [[vote]]
 
-        rewards_cache.set_nonce(nonce + 1)
-        assert rewards_cache.nonce == nonce + 1
-        assert not rewards_cache.rewards()
+        new_cache = RewardsCache.get_or_create(nonce + 1)
+        assert new_cache is not cache
+        assert new_cache.nonce == nonce + 1
+        assert not new_cache.rewards()
 
 
 class TestRewardsCache:
     """
     Ordered, stateful test: each method builds on the cache state left by the
-    previous one (pytest runs methods top-down). The class-scoped fixture sets
-    up a clean, size-limited cache once and restores it when the class finishes,
-    so individual methods don't repeat the patching.
+    previous one (pytest runs methods top-down). The class-scoped fixture creates
+    a separate size-limited cache once for the whole class.
     """
-
-    @pytest.fixture(name='rewards_cache')
-    def fixture_keep_rewards_cache(self) -> None:
-        """Disables the module-level reset: state must survive between the ordered methods."""
 
     @pytest.fixture(autouse=True, scope='class')
     def ctx(self):
-        cache = RewardsCache()
+        cache = RewardsCache(nonce=random.randint(100, 1000))
+        cache.cache_size = 2
         ts1 = Timestamp(random.randint(100, 10000))
         ts2 = Timestamp(ts1 + 100)
         ts3 = Timestamp(ts2 + 100)
@@ -276,8 +273,7 @@ class TestRewardsCache:
             vote7=create_vote(update_timestamp=ts3),
         )
         namespace.vote8 = deepcopy(namespace.vote7)
-        with patch.object(cache, 'data', {}), patch.object(cache, 'cache_size', 2):
-            yield namespace
+        return namespace
 
     async def test_empty_initially(self, ctx):
         assert not ctx.cache.rewards()
